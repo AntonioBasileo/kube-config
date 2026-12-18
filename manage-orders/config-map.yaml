@@ -6,17 +6,30 @@ metadata:
 data:
   application-remote.yaml: |
     manage-orders:
-        environment: test
-        
-    jwt:
-      secret: ${JWT_SECRET_KEY}
-    
+      environment: test
+      db:
+        schema: ${DB_SCHEMA:manage-orders}
     spring:
       kafka:
-        bootstrap-servers: kafka-service.zookeeper.svc.cluster.local:9092
-        topics: topic-orders
+        bootstrap-servers: "localhost:9092"
+        topics: "topic-orders"
+        properties:
+          # autenticazione verso il broker, comune a consumer, producer e admin. La password non ha
+          # default: va fornita con KAFKA_PWD
+          '[security.protocol]': ${KAFKA_SECURITY_PROTOCOL:SASL_SSL}
+          '[sasl.mechanism]': ${KAFKA_SASL_MECHANISM:SCRAM-SHA-512}
+          '[sasl.jaas.config]': org.apache.kafka.common.security.scram.ScramLoginModule required username="${KAFKA_USR:manage_orders_user}" password="${KAFKA_PWD:}";
+        admin:
+          # all'avvio l'admin crea i topic di retry e DLT: se il broker non risponde l'avvio fallisce
+          fail-fast: true
+          operation-timeout: 60s
+          properties:
+            '[reconnect.backoff.ms]': 2000
+            '[reconnect.backoff.max.ms]': 15000
+            '[retry.backoff.ms]': 2000
+            '[retry.backoff.max.ms]': 15000
         consumer:
-          groupId: manage-orders
+          group-id: manage-orders
           reconnect-backoff-ms: 5000
           reconnect-backoff-max-ms: 30000
           socket-connection-setup-timeout-ms: 10000
@@ -28,40 +41,56 @@ data:
             '[acks]': all
             '[retries]': 5
             '[delivery.timeout.ms]': 120000
-            '[auto.register.schemas]': false
-            '[use.latest.version]': true
+            '[linger.ms]': 10
         retry:
           max-attempts: 5
           initial-interval-ms: 5000
           multiplier: 2.0
           max-interval-ms: 60000
+          # Spring Kafka aggiunge al suffisso dei retry l'attesa in ms, es. -retry-5000
+          retry-suffix: -retry
+          dlt-suffix: -dlt
+          auto-create-topics: true
+          # da tenere allineato alle partizioni del topic di ingresso
+          topic-partitions: 1
+          # -1 lascia decidere al broker (default.replication.factor)
+          topic-replication-factor: -1
         dlt:
+          # attesa dopo un salvataggio fallito in dead letter, prima che il record venga riletto
+          save-failure-backoff-ms: 2000
           reprocessing:
             interval-ms: 600000
             initial-delay-ms: 300000
             max-per-run: 100
             max-attempts: 5
+            # età del record oltre la quale anche i guasti di infrastruttura consumano tentativi
+            infrastructure-max-age: P7D
       datasource:
         username: manage_orders_user
         password: ${DB_PASSWORD}
         driver-class-name: com.mysql.cj.jdbc.Driver
-        url: jdbc:mysql://db-service.general.svc.cluster.local:3306/manage-orders?allowPublicKeyRetrieval=true&useSSL=false
+        url: jdbc:mysql://db-service.general.svc.cluster.local:3306/manage-orders?sslMode=${DB_SSL_MODE:REQUIRED}
       jpa:
         properties:
           hibernate:
-            default_schema: manage-orders
+            default_schema: ${manage-orders.db.schema}
             show_sql: false
         hibernate:
-          ddl-auto: update
+          # lo schema è gestito solo da Liquibase
+          ddl-auto: none
         database-platform: org.hibernate.dialect.MySQLDialect
       liquibase:
-        enabled: true
-        changelog: config/liquibase/master.xml
-        schema: manage-orders
+        enabled: ${LIQUIBASE_ENABLED:true}
+        change-log: classpath:db/changelog/db.changelog-master.yaml
+        default-schema: ${manage-orders.db.schema}
+        parameters:
+          schema: ${manage-orders.db.schema}
+        contexts: ${manage-orders.environment}
+        analytics-enabled: false
       main:
         banner-mode: OFF
       application:
-        name: manage-orders
+        name: "@project.artifactId@"
     
     logging:
       format: simple
